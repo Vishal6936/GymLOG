@@ -132,14 +132,21 @@
   let saveTimer = null;
   const listeners = new Set();
 
+  function withTimeout(promise, ms, label) {
+    let timer;
+    return Promise.race([
+      promise,
+      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(label + ' timed out')), ms); })
+    ]).finally(() => clearTimeout(timer));
+  }
   function idbOpen() {
-    return new Promise((res, rej) => {
+    return withTimeout(new Promise((res, rej) => {
       if (!('indexedDB' in window)) return rej(new Error('no idb'));
       const req = indexedDB.open(IDB_NAME, 1);
       req.onupgradeneeded = () => req.result.createObjectStore('kv');
       req.onsuccess = () => res(req.result);
-      req.onerror = () => rej(req.error);
-    });
+      req.onerror = () => rej(req.error || new Error('IndexedDB open failed'));
+    }), 2500, 'IndexedDB open');
   }
   async function idbSet(value) {
     try {
@@ -150,8 +157,17 @@
   async function idbGet() {
     try {
       const db = await idbOpen();
-      return await new Promise((res) => { const r = db.transaction('kv').objectStore('kv').get('state'); r.onsuccess = () => res(r.result || null); r.onerror = () => res(null); });
-    } catch (_) { return null; }
+      return await withTimeout(new Promise((res, rej) => {
+        const tx = db.transaction('kv');
+        const r = tx.objectStore('kv').get('state');
+        r.onsuccess = () => res(r.result || null);
+        r.onerror = () => rej(r.error || new Error('IndexedDB read failed'));
+        tx.onerror = () => rej(tx.error || new Error('IndexedDB transaction failed'));
+      }), 2500, 'IndexedDB read');
+    } catch (e) {
+      console.warn('GymTrack: IndexedDB unavailable; trying localStorage', e);
+      return null;
+    }
   }
 
   // Writes are debounced (typing fast in a set row = one write), but flushNow()
@@ -182,12 +198,28 @@
   }
 
   async function load() {
-    // Prefer the IndexedDB copy; fall back to the localStorage mirror.
+    // Prefer IndexedDB, but never let a stalled or malformed IDB record block startup.
     let raw = await idbGet();
-    if (!raw) raw = localStorage.getItem(LS_KEY);
+    let loaded = false;
     if (raw) {
-      state = normalize(JSON.parse(raw));
-    } else {
+      try { state = normalize(JSON.parse(raw)); loaded = true; }
+      catch (e) { console.warn('GymTrack: IndexedDB data could not be read; trying localStorage', e); }
+    }
+    if (!loaded) {
+      let mirror = null;
+      try { mirror = localStorage.getItem(LS_KEY); }
+      catch (e) { console.warn('GymTrack: localStorage is unavailable', e); }
+      if (mirror) {
+        try { state = normalize(JSON.parse(mirror)); loaded = true; }
+        catch (e) { console.error('GymTrack: localStorage backup could not be read', e); }
+      }
+    }
+    // If saved data exists but neither copy can be decoded, stop safely.
+    // Do not replace it with a fresh state: the user's history may be recoverable.
+    if (!loaded) {
+      let hasSavedData = !!raw;
+      try { hasSavedData = hasSavedData || !!localStorage.getItem(LS_KEY); } catch (_) {}
+      if (hasSavedData) throw new Error('GymTrack could not read your saved workout data. Your data has been left untouched; please export/recover a backup before resetting anything.');
       state = blank();
       // First run on the same origin as v1? Migrate automatically.
       const v1 = localStorage.getItem(V1_KEY);
