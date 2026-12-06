@@ -201,5 +201,28 @@
     history.pushState({ guard: 1 }, '');
     go('today');
     document.body.classList.add('ready');
+  }).catch((err) => {
+    console.error('GymTrack startup failed:', err);
+    const view = document.getElementById('view');
+    const card = document.createElement('section');
+    card.className = 'screen';
+    const panel = document.createElement('div');
+    panel.className = 'card glass';
+    const heading = document.createElement('h2');
+    heading.textContent = 'GymTrack could not start';
+    const message = document.createElement('p');
+    message.className = 'muted small';
+    message.textContent = (err && err.message) || 'An unexpected startup error occurred.';
+    const note = document.createElement('p');
+    note.className = 'muted small';
+    note.textContent = 'Your saved workout data has not been reset. Close and reopen the app, or reload this page.';
+    const retry = document.createElement('button');
+    retry.className = 'btn primary';
+    retry.textContent = 'Reload GymTrack';
+    retry.addEventListener('click', () => location.reload());
+    panel.append(heading, message, note, retry);
+    card.append(panel);
+    view.replaceChildren(card);
+    document.body.classList.add('ready');
   });
 })();
