@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#000">
+<title>GymTrack Data Recovery</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#08090b;color:#f4f4f5;font:16px/1.5 system-ui,sans-serif;padding:24px;max-width:760px;margin:auto}.card{background:#141519;border:1px solid #292b31;border-radius:18px;padding:22px;margin:18px 0}h1{font-size:25px;margin:0 0 8px}h2{font-size:18px;margin:0 0 8px}.muted{color:#a1a1aa}.status{white-space:pre-wrap;overflow-wrap:anywhere;background:#090a0c;padding:14px;border-radius:12px;font-size:14px}button{width:100%;border:0;border-radius:12px;padding:15px;margin-top:12px;font-weight:700;font-size:16px;background:#e7c77e;color:#111}button:disabled{opacity:.4} .warn{color:#f4d58a}
+</style>
+</head>
+<body>
+<h1>GymTrack — Safe Data Recovery</h1>
+<p class="muted">This page reads the saved records on this device only. It does not delete, overwrite, or upload anything.</p>
+<div class="card">
+<h2>1. Check saved copies</h2>
+<div id="status" class="status">Checking this browser's GymTrack data…</div>
+</div>
+<div class="card">
+<h2>2. Export backups</h2>
+<p class="muted">Download every available copy before attempting any repair. Keep these files private; they contain your workout history and measurements.</p>
+<button id="idb" disabled>Download IndexedDB backup</button>
+<button id="ls" disabled>Download localStorage backup</button>
+<button id="v1" disabled>Download legacy backup (if present)</button>
+</div>
+<script>
+(() => {
+ const status = document.getElementById('status');
+ const buttons = {idb:document.getElementById('idb'),ls:document.getElementById('ls'),v1:document.getElementById('v1')};
+ let records = {idb:null,ls:null,v1:null};
+ const describe = (label,value) => {
+   if (value === null || value === undefined || value === '') return label + ': not found';
+   if (typeof value !== 'string') return label + ': found (' + typeof value + ')';
+   let parsed;
+   try { parsed=JSON.parse(value); return label + ': found, ' + value.length + ' characters; JSON parses; version=' + (parsed && parsed.v !== undefined ? parsed.v : 'legacy/unspecified'); }
+   catch(e) { return label + ': found, ' + value.length + ' characters; JSON parse error: ' + e.message; }
+ };
+ function enable(k,v){ records[k]=v; buttons[k].disabled = !(typeof v === 'string' && v.length); }
+ function download(name,value){
+   const blob=new Blob([value],{type:'application/json'});
+   const url=URL.createObjectURL(blob);
+   const a=document.createElement('a'); a.href=url; a.download=name; document.body.appendChild(a); a.click(); a.remove();
+   setTimeout(()=>URL.revokeObjectURL(url),1500);
+ }
+ buttons.idb.addEventListener('click',()=>download('gymtrack-indexeddb-backup.json',records.idb));
+ buttons.ls.addEventListener('click',()=>download('gymtrack-localstorage-backup.json',records.ls));
+ buttons.v1.addEventListener('click',()=>download('gymtrack-legacy-backup.json',records.v1));
+ try { enable('ls',localStorage.getItem('gymtrack_v2')); enable('v1',localStorage.getItem('gymTrackAI_v17')); }
+ catch(e){ status.textContent='Could not read localStorage: '+e.message; }
+ const lines=[describe('localStorage gymtrack_v2',records.ls),describe('legacy gymTrackAI_v17',records.v1)];
+ let settled=false;
+ const timer=setTimeout(()=>{if(!settled){settled=true;lines.push('IndexedDB: open timed out (no changes made)');status.textContent=lines.join('\\n');}},4000);
+ try {
+   if (!('indexedDB' in window)) throw new Error('IndexedDB is unavailable in this browser');
+   const req=indexedDB.open('gymtrack_v2_db');
+   req.onblocked=()=>{lines.push('IndexedDB: open is blocked by another tab/app instance');status.textContent=lines.join('\\n');};
+   req.onerror=()=>{if(settled)return;settled=true;clearTimeout(timer);lines.push('IndexedDB open error: '+(req.error?.message||'unknown'));status.textContent=lines.join('\\n');};
+   req.onsuccess=()=>{
+     if(settled){req.result.close();return}
+     settled=true;clearTimeout(timer);
+     const db=req.result;
+     if(!db.objectStoreNames.contains('kv')){lines.push('IndexedDB: database found, but no kv store');db.close();status.textContent=lines.join('\\n');return}
+     let tx;
+     try{tx=db.transaction('kv','readonly');const get=tx.objectStore('kv').get('state');
+       get.onsuccess=()=>{enable('idb',get.result||null);lines.push(describe('IndexedDB state',records.idb));status.textContent=lines.join('\\n');db.close();};
+       get.onerror=()=>{lines.push('IndexedDB read error: '+(get.error?.message||'unknown'));status.textContent=lines.join('\\n');db.close();};
+     }catch(e){lines.push('IndexedDB read failed: '+e.message);status.textContent=lines.join('\\n');db.close();}
+   };
+ } catch(e){if(!settled){settled=true;clearTimeout(timer);lines.push('IndexedDB error: '+e.message);status.textContent=lines.join('\\n');}}
+})();
+</script>
+</body></html>
