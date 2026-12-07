@@ -31,7 +31,6 @@
         row('timer', 'Timer & sounds', `Sound ${st.sound ? 'on' : 'off'} · vibration ${st.vibrate ? 'on' : 'off'}`, () => go('timer')),
         row('list', 'Exercise library', `${nEx} exercises · ${S.s.muscles.length} muscle groups`, () => go('library')),
         row('download', 'Backup & restore', st.lastBackup ? `Last backup ${fmtDate(S.dateKey(new Date(st.lastBackup)))}` : 'No backup yet', () => go('data')),
-        row('database', 'Check installed app storage', 'Read-only check of this app window', () => { location.href = './verify-pwa-storage.html'; })
       ]),
       h('p.muted.small.pad.center', 'GymTrack v2 · offline · all data stays on this phone')
     );
