@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#090909">
+<title>GymTrack — Export All Current Data</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#090909;color:#f3f3f3;font:16px system-ui,-apple-system,Segoe UI,sans-serif;padding:28px 18px}.wrap{max-width:680px;margin:7vh auto}.card{background:#151515;border:1px solid #303030;border-radius:20px;padding:24px}h1{font-size:25px;margin:0 0 10px}p{color:#b8b8b8;line-height:1.55}.btn{display:block;width:100%;border:0;border-radius:14px;padding:17px;background:#f1dfb3;color:#111;font-weight:750;font-size:17px;margin-top:22px}.small{font-size:13px;color:#999}.status{margin-top:16px;white-space:pre-wrap;word-break:break-word;color:#d6d6d6}.warn{color:#f1d79b}
+</style>
+</head>
+<body><main class="wrap"><section class="card">
+<h1>GymTrack — Export All Current Data</h1>
+<p>This read-only tool downloads a snapshot of all data it can access for this GymTrack website: every localStorage key and every IndexedDB database/store. It does not change, delete, or restore anything.</p>
+<p class="warn"><b>Important:</b> Open this page from the GymTrack website on the same browser and phone where your workouts are stored. Do not open a downloaded copy as a file, because it would not have access to the app's website storage.</p>
+<button class="btn" id="go">Download all current data</button>
+<div class="status" id="status">Ready. Nothing has been read until you tap the button.</div>
+<p class="small">The export stays on your device unless you choose to share or upload it yourself. Keep this file private.</p>
+</section></main>
+<script>
+(function(){
+const status=document.getElementById('status'),button=document.getElementById('go');
+const req=(r)=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error||new Error('IndexedDB request failed'));});
+function dbOpen(name){
+ return new Promise((resolve,reject)=>{
+  const r=indexedDB.open(name);
+  r.onsuccess=()=>resolve(r.result);
+  r.onerror=()=>reject(r.error||new Error('Could not open '+name));
+  r.onblocked=()=>reject(new Error('Database open blocked: '+name));
+ });
+}
+function safeValue(v){
+ if(v instanceof Blob) return {__type:'Blob',mime:v.type,size:v.size};
+ if(v instanceof ArrayBuffer) return {__type:'ArrayBuffer',byteLength:v.byteLength};
+ if(ArrayBuffer.isView(v)) return {__type:v.constructor.name,values:Array.from(v)};
+ if(v instanceof Date) return {$date:v.toISOString()};
+ if(Array.isArray(v)) return v.map(safeValue);
+ if(v && typeof v==='object'){
+  const out={}; for(const k of Object.keys(v)){try{out[k]=safeValue(v[k]);}catch(e){out[k]='[unreadable]';}}
+  return out;
+ }
+ return v;
+}
+async function exportAll(){
+ button.disabled=true;button.textContent='Reading app storage…';
+ const result={format:'GymTrack full storage snapshot',version:1,exportedAt:new Date().toISOString(),origin:location.origin,href:location.href,localStorage:{},indexedDB:[],warnings:[]};
+ try{
+  for(let i=0;i<localStorage.length;i++){
+   const k=localStorage.key(i); if(k===null)continue;
+   const raw=localStorage.getItem(k);
+   let parsed;try{parsed=JSON.parse(raw);}catch(_){parsed=null;}
+   result.localStorage[k]={raw:raw,parsed:parsed===null?undefined:safeValue(parsed)};
+  }
+ }catch(e){result.warnings.push('localStorage: '+String(e));}
+ let names=[];
+ try{
+  if(indexedDB.databases){const ds=await indexedDB.databases();names=ds.map(x=>x.name).filter(Boolean);}
+ }catch(e){result.warnings.push('Could not enumerate IndexedDB databases: '+String(e));}
+ if(!names.includes('gymtrack_v2_db'))names.push('gymtrack_v2_db');
+ if(!names.includes('gymTrackAI_v17'))names.push('gymTrackAI_v17');
+ for(const name of names){
+  try{
+   const db=await dbOpen(name);
+   const entry={name:db.name,version:db.version,stores:[]};
+   for(const storeName of Array.from(db.objectStoreNames)){
+    try{
+     const tx=db.transaction(storeName,'readonly'),store=tx.objectStore(storeName);
+     const [keys,values]=await Promise.all([req(store.getAllKeys()),req(store.getAll())]);
+     entry.stores.push({name:storeName,keyPath:store.keyPath,autoIncrement:store.autoIncrement,records:values.map((v,i)=>({key:safeValue(keys[i]),value:safeValue(v)}))});
+    }catch(e){entry.stores.push({name:storeName,error:String(e)});}
+   }
+   db.close();result.indexedDB.push(entry);
+  }catch(e){result.warnings.push('IndexedDB '+name+': '+String(e));}
+ }
+ const json=JSON.stringify(result,null,2);
+ const blob=new Blob([json],{type:'application/json'});
+ const url=URL.createObjectURL(blob),a=document.createElement('a');
+ a.href=url;a.download='gymtrack-full-storage-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';
+ document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+ const ls=Object.keys(result.localStorage).length;
+ const stores=result.indexedDB.reduce((n,d)=>n+d.stores.length,0);
+ const records=result.indexedDB.reduce((n,d)=>n+d.stores.reduce((m,s)=>m+(s.records?s.records.length:0),0),0);
+ status.textContent='Export created.\nlocalStorage keys: '+ls+'\nIndexedDB databases: '+result.indexedDB.length+'\nObject stores: '+stores+'\nIndexedDB records: '+records+'\nWarnings: '+result.warnings.length+'\n\nKeep this downloaded JSON file safe. If Android asks, allow the download.';
+ button.textContent='Download again';
+ }catch(e){status.textContent='Export failed: '+String(e);button.textContent='Try again';}
+ button.disabled=false;
+}
+button.addEventListener('click',exportAll);
+})();
+</script></body></html>
