@@ -4,7 +4,7 @@
  *   (stale-while-revalidate), so updates arrive on the next launch without
  *   bumping version numbers by hand (the v1 problem).
  * Bump VERSION only if you rename or remove files. */
-const VERSION = 'gymtrack-v4-5'; // v4.5: safer storage reconciliation and serialized IndexedDB writes
+const VERSION = 'gymtrack-v4-6'; // v4.6: remove storage diagnostic from Settings
 const FILES = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
   './js/ui.js', './js/store.js', './js/timer.js', './js/app.js',
