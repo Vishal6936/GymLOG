@@ -148,11 +148,24 @@
       req.onerror = () => rej(req.error || new Error('IndexedDB open failed'));
     }), 2500, 'IndexedDB open');
   }
-  async function idbSet(value) {
-    try {
+  // Serialize IndexedDB writes so an older, slower write can never finish
+  // after and overwrite a newer snapshot.
+  let idbWriteQueue = Promise.resolve();
+  function idbSet(value) {
+    const snapshot = value;
+    idbWriteQueue = idbWriteQueue.catch(() => {}).then(async () => {
       const db = await idbOpen();
-      await new Promise((res, rej) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(value, 'state'); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
-    } catch (_) { /* localStorage mirror still has it */ }
+      try {
+        await new Promise((res, rej) => {
+          const tx = db.transaction('kv', 'readwrite');
+          tx.objectStore('kv').put(snapshot, 'state');
+          tx.oncomplete = res;
+          tx.onerror = () => rej(tx.error || new Error('IndexedDB write failed'));
+          tx.onabort = () => rej(tx.error || new Error('IndexedDB write aborted'));
+        });
+      } finally { db.close(); }
+    });
+    return idbWriteQueue;
   }
   async function idbGet() {
     try {
@@ -181,45 +194,86 @@
     cleared.forEach((d) => delete state.omitted[d]);
     return cleared;
   }
+  function stampState() {
+    state.meta = state.meta || {};
+    state.meta.persistenceUpdatedAt = Date.now();
+  }
   function save() {
-    firstMemo.n = -1; // a new log may change the first-workout date
+    firstMemo.n = -1;
     clearLoggedOmits();
+    stampState();
     const json = JSON.stringify(state);
     try { localStorage.setItem(LS_KEY, json); } catch (_) { GT.ui && GT.ui.toast('Storage is full — export a backup', 'error'); }
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => idbSet(json), 400);
+    saveTimer = setTimeout(() => {
+      idbSet(json).catch((e) => GT.ui && GT.ui.toast('IndexedDB backup failed — export a backup', 'error'));
+    }, 400);
     listeners.forEach((fn) => fn());
   }
   function flushNow() {
     clearTimeout(saveTimer);
+    stampState();
     const json = JSON.stringify(state);
     try { localStorage.setItem(LS_KEY, json); } catch (_) { GT.ui && GT.ui.toast('Storage is full — export a backup', 'error'); }
-    idbSet(json);
+    return idbSet(json).catch((e) => {
+      console.warn('GymTrack: IndexedDB write failed; localStorage mirror retained', e);
+      GT.ui && GT.ui.toast('Secondary storage write failed — export a backup', 'error');
+    });
   }
 
+  // Compare two valid copies before selecting one. Newer explicit timestamps
+  // win; older backups without timestamps use a conservative workout-data score.
+  function persistenceScore(s) {
+    let score = Object.keys(s.workouts || {}).length;
+    Object.values(s.workouts || {}).forEach((w) => {
+      (w.entries || []).forEach((e) => {
+        if (e.done) score += 10;
+        (e.sets || []).forEach((st) => {
+          if ((Number(st.r) > 0 && st.w !== '' && st.w !== null && st.w !== undefined) || st.tick === true) score += 2;
+        });
+      });
+    });
+    score += Object.keys(s.body?.logs || {}).length * 3;
+    return score;
+  }
+  function parseSavedCopy(value, label) {
+    if (value == null || value === '' || value === 'null') return null;
+    try {
+      const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      return normalize(clone(parsed));
+    } catch (e) {
+      console.warn('GymTrack: ' + label + ' data could not be read', e);
+      return null;
+    }
+  }
   async function load() {
-    // Ignore literal JSON null sentinels; they are empty slots, not valid state.
-    const raw = await idbGet();
-    let loaded = false, invalidSavedCopy = false;
-    const tryCurrentCopy = (value, label) => {
-      if (value == null || value === '' || value === 'null') return false;
-      try {
-        const parsed = typeof value === 'string' ? JSON.parse(value) : value;
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
-        state = normalize(parsed);
-        return true;
-      } catch (e) {
-        invalidSavedCopy = true;
-        console.warn('GymTrack: ' + label + ' data could not be read', e);
-        return false;
-      }
-    };
-    loaded = tryCurrentCopy(raw, 'IndexedDB');
-    if (!loaded) {
-      let mirror = null;
-      try { mirror = localStorage.getItem(LS_KEY); }
-      catch (e) { console.warn('GymTrack: localStorage is unavailable', e); }
-      loaded = tryCurrentCopy(mirror, 'localStorage');
+    let invalidSavedCopy = false;
+    const [rawIdb, rawMirror] = await Promise.all([
+      idbGet(),
+      Promise.resolve().then(() => { try { return localStorage.getItem(LS_KEY); } catch (e) { console.warn('GymTrack: localStorage is unavailable', e); return null; } })
+    ]);
+    const idbState = parseSavedCopy(rawIdb, 'IndexedDB');
+    const mirrorState = parseSavedCopy(rawMirror, 'localStorage');
+    if (rawIdb && !idbState) invalidSavedCopy = true;
+    if (rawMirror && !mirrorState) invalidSavedCopy = true;
+    let loaded = false;
+    if (idbState && mirrorState) {
+      const it = Number(idbState.meta?.persistenceUpdatedAt) || 0;
+      const mt = Number(mirrorState.meta?.persistenceUpdatedAt) || 0;
+      if (it !== mt) state = it > mt ? idbState : mirrorState;
+      else state = persistenceScore(mirrorState) > persistenceScore(idbState) ? mirrorState : idbState;
+      loaded = true;
+      // Heal both stores from the selected canonical copy before startup mutations.
+      const chosen = JSON.stringify(state);
+      try { localStorage.setItem(LS_KEY, chosen); } catch (e) { console.warn('GymTrack: could not refresh localStorage mirror', e); }
+      await idbSet(chosen).catch((e) => console.warn('GymTrack: could not refresh IndexedDB copy', e));
+    } else if (idbState || mirrorState) {
+      state = idbState || mirrorState;
+      loaded = true;
+      const chosen = JSON.stringify(state);
+      try { localStorage.setItem(LS_KEY, chosen); } catch (e) { console.warn('GymTrack: could not refresh localStorage mirror', e); }
+      await idbSet(chosen).catch((e) => console.warn('GymTrack: could not refresh IndexedDB copy', e));
     }
     if (!loaded) {
       // Migrate the legacy copy before treating this as a first-time install.
