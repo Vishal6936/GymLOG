@@ -1,0 +1,28 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#000"><title>GymTrack App Storage Check</title><style>:root{color-scheme:dark}body{margin:0;background:#08090b;color:#f4f4f5;font:16px/1.5 system-ui,sans-serif;padding:20px;max-width:720px;margin:auto}.card{background:#15161a;border:1px solid #303138;border-radius:16px;padding:20px;margin:16px 0}h1{font-size:24px}.muted{color:#a1a1aa}.report{white-space:pre-wrap;overflow-wrap:anywhere;background:#090a0c;border-radius:12px;padding:14px;font-size:14px}button{width:100%;padding:16px;border:0;border-radius:12px;background:#e8c77d;color:#111;font-weight:700;font-size:16px;margin-top:12px}a{color:#e8c77d}</style></head><body><h1>GymTrack — Installed App Storage Check</h1><p class="muted">Open this page using Settings inside the installed GymTrack app. This is a read-only check. It does not modify, clear, or upload your workout data.</p><div class="card"><div id="report" class="report">Scanning this app window…</div><button id="save" disabled>Download this app's storage backup</button></div><p class="muted">After downloading, return to ChatGPT and attach the JSON file. Keep all earlier backups too.</p><script>
+(async()=>{
+ const out={createdAt:new Date().toISOString(),origin:location.origin,href:location.href,displayModeStandalone:matchMedia('(display-mode: standalone)').matches,navigatorStandalone:!!navigator.standalone,userAgent:navigator.userAgent,localStorage:{},indexedDB:{},errors:[]};
+ try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);out.localStorage[k]=localStorage.getItem(k)}}catch(e){out.errors.push('localStorage: '+e.message)}
+ const parse=(v)=>{try{return typeof v==='string'?JSON.parse(v):v}catch(_){return null}};
+ const summarize=(label,v)=>{const d=parse(v);if(!d||typeof d!=='object')return {label,valid:false};const dates=Object.keys(d.workouts||{}).sort();const actual=dates.map(date=>{const w=d.workouts[date];let sets=0;for(const en of w.entries||[])for(const st of en.sets||[])if(st.w!==''&&st.w!=null&&st.r!==''&&st.r!=null)sets++;return {date,loggedSets:sets}}).filter(x=>x.loggedSets>0);return {label,valid:true,version:d.v,calendarDays:dates.length,firstDate:dates[0]||null,lastDate:dates.at(-1)||null,loggedWorkoutDates:actual};};
+ out.summaries={currentLocalStorage:summarize('gymtrack_v2',out.localStorage.gymtrack_v2),legacy:summarize('gymTrackAI_v17',out.localStorage.gymTrackAI_v17)};
+ try{
+  if(!indexedDB.databases)out.errors.push('indexedDB.databases() unavailable in this browser');
+  else for(const info of await indexedDB.databases()){
+   if(!info.name)continue;
+   try{
+    const db=await new Promise((res,rej)=>{const q=indexedDB.open(info.name);q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error);q.onblocked=()=>rej(new Error('blocked'))});
+    const entry={version:db.version,stores:{}};
+    for(const sn of Array.from(db.objectStoreNames)){
+     try{entry.stores[sn]=await new Promise((res,rej)=>{const tx=db.transaction(sn,'readonly'),rq=tx.objectStore(sn).getAll();rq.onsuccess=()=>res(rq.result);rq.onerror=()=>rej(rq.error);tx.onerror=()=>rej(tx.error)})}
+     catch(e){entry.stores[sn]={error:e.message};out.errors.push(info.name+'/'+sn+': '+e.message)}
+    }
+    db.close();out.indexedDB[info.name]=entry;
+   }catch(e){out.errors.push(info.name+': '+e.message)}
+  }
+ }catch(e){out.errors.push('IndexedDB: '+e.message)}
+ const sizes=Object.entries(out.localStorage).map(([k,v])=>k+': '+(typeof v==='string'?v.length:0)+' chars');
+ const lines=['Origin: '+out.origin,'URL: '+out.href,'Standalone display mode: '+out.displayModeStandalone,'localStorage keys: '+Object.keys(out.localStorage).length,...sizes,'IndexedDB databases: '+Object.keys(out.indexedDB).length,...Object.entries(out.indexedDB).map(([n,d])=>n+' (v'+d.version+'), stores: '+Object.keys(d.stores).join(', ')),'Workout summary: '+JSON.stringify(out.summaries,null,2),'Errors: '+JSON.stringify(out.errors)];
+ document.getElementById('report').textContent=lines.join('\\n');
+ const blob=new Blob([JSON.stringify(out)],{type:'application/json'}),url=URL.createObjectURL(blob),btn=document.getElementById('save');btn.disabled=false;btn.onclick=()=>{const a=document.createElement('a');a.href=url;a.download='gymtrack-installed-app-storage-check.json';a.click()};
+})().catch(e=>document.getElementById('report').textContent='Scan failed: '+e.message);
+</script></body></html>
