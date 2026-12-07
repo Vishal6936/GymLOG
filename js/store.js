@@ -198,38 +198,56 @@
   }
 
   async function load() {
-    // Prefer IndexedDB, but never let a stalled or malformed IDB record block startup.
-    let raw = await idbGet();
-    let loaded = false;
-    if (raw) {
-      try { state = normalize(JSON.parse(raw)); loaded = true; }
-      catch (e) { console.warn('GymTrack: IndexedDB data could not be read; trying localStorage', e); }
-    }
+    // Ignore literal JSON null sentinels; they are empty slots, not valid state.
+    const raw = await idbGet();
+    let loaded = false, invalidSavedCopy = false;
+    const tryCurrentCopy = (value, label) => {
+      if (value == null || value === '' || value === 'null') return false;
+      try {
+        const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+        state = normalize(parsed);
+        return true;
+      } catch (e) {
+        invalidSavedCopy = true;
+        console.warn('GymTrack: ' + label + ' data could not be read', e);
+        return false;
+      }
+    };
+    loaded = tryCurrentCopy(raw, 'IndexedDB');
     if (!loaded) {
       let mirror = null;
       try { mirror = localStorage.getItem(LS_KEY); }
       catch (e) { console.warn('GymTrack: localStorage is unavailable', e); }
-      if (mirror) {
-        try { state = normalize(JSON.parse(mirror)); loaded = true; }
-        catch (e) { console.error('GymTrack: localStorage backup could not be read', e); }
-      }
+      loaded = tryCurrentCopy(mirror, 'localStorage');
     }
-    // If saved data exists but neither copy can be decoded, stop safely.
-    // Do not replace it with a fresh state: the user's history may be recoverable.
     if (!loaded) {
-      let hasSavedData = !!raw;
-      try { hasSavedData = hasSavedData || !!localStorage.getItem(LS_KEY); } catch (_) {}
-      if (hasSavedData) throw new Error('GymTrack could not read your saved workout data. Your data has been left untouched; please export/recover a backup before resetting anything.');
-      state = blank();
-      // First run on the same origin as v1? Migrate automatically.
-      const v1 = localStorage.getItem(V1_KEY);
-      if (v1) { try { state = importV1(JSON.parse(v1)); } catch (e) { console.warn('v1 migration failed', e); seedDefaults(state); } }
-      else seedDefaults(state);
-      flushNow();
+      // Migrate the legacy copy before treating this as a first-time install.
+      let v1 = null;
+      try { v1 = localStorage.getItem(V1_KEY); }
+      catch (e) { console.warn('GymTrack: legacy localStorage is unavailable', e); }
+      if (v1) {
+        try {
+          const legacy = JSON.parse(v1);
+          if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) throw new Error('Legacy backup is not an object');
+          state = importV1(legacy);
+          loaded = true;
+          console.info('GymTrack: legacy workout history migrated successfully');
+          flushNow();
+        } catch (e) {
+          console.error('GymTrack: legacy migration failed; original data remains untouched', e);
+          throw new Error('GymTrack found your legacy workout data but could not migrate it: ' + e.message + '. The original legacy copy has been left untouched.');
+        }
+      } else if (invalidSavedCopy) {
+        throw new Error('GymTrack could not read its current saved copy. No data was reset; use the recovery page to export any remaining records.');
+      } else {
+        state = blank();
+        seedDefaults(state);
+        flushNow();
+      }
     }
     if (clearLoggedOmits().length) flushNow();
     freezePastDays();
-    // Ask the browser not to evict our data under storage pressure.
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     return state;
   }
